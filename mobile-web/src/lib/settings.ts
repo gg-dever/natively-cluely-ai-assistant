@@ -11,6 +11,8 @@ export interface Settings {
   language: string;
   autoAnswer: boolean;
   about: string;
+  /** Pairing code from the Mac hotkey helper; empty means the remote is off. */
+  remoteCode: string;
 }
 
 export const LLM_LABELS: Record<LlmProvider, string> = {
@@ -66,6 +68,7 @@ export const DEFAULT_SETTINGS: Settings = {
   language: 'en',
   autoAnswer: true,
   about: '',
+  remoteCode: '',
 };
 
 /** Settings, API keys included, live only in this browser's localStorage. */

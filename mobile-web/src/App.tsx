@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { primeAudio } from './lib/audio';
 import { fileToImage, streamChat, type ChatImage, type ChatMsg } from './lib/llm';
 import { Markdown } from './lib/md';
 import { ACTION_LABELS, systemFor, type ActionKind } from './lib/prompts';
@@ -6,6 +7,7 @@ import {
   DEFAULT_MODELS, LLM_LABELS, STT_LABELS, loadSettings, saveSettings,
   type KeyName, type LlmProvider, type Settings, type SttProvider,
 } from './lib/settings';
+import { connectRemote, validCode } from './lib/remote';
 import { formatTranscript, loadSessions, saveSessions, uid, type Segment, type Session, type Speaker } from './lib/store';
 import { browserSttAvailable, startStt, testMicrophone, type SttSession } from './lib/stt';
 
@@ -27,6 +29,7 @@ interface AskMsg {
 }
 
 const QUESTION = /\?\s*$|^(can|could|would|will|what|how|why|where|when|who|which|do|does|did|have|has|are|is|tell me|describe|walk me|explain|talk about)\b/i;
+const SHOT_QUESTION = 'Answer the question shown in this screenshot.';
 const CONTEXT_MS = 180_000; // the desktop app also sends the last 180 s to "what to answer"
 
 export function App() {
@@ -43,6 +46,8 @@ export function App() {
   const [sessions, setSessions] = useState<Session[]>(loadSessions);
   const [openSession, setOpenSession] = useState<string | null>(null);
   const [ask, setAsk] = useState<AskMsg[]>([]);
+  const [remoteOn, setRemoteOn] = useState(false);
+  const [shot, setShot] = useState<(ChatImage & { previewUrl: string }) | null>(null);
 
   const stt = useRef<SttSession | null>(null);
   const segRef = useRef<Segment[]>([]);
@@ -52,10 +57,13 @@ export function App() {
   const wakeLock = useRef<{ release(): Promise<void> } | null>(null);
   const autoTimer = useRef<number | undefined>(undefined);
   const startedAt = useRef(0);
+  const remoteWake = useRef<{ release(): Promise<void> } | null>(null);
+  const listeningRef = useRef(false);
 
   segRef.current = segments;
   speakerRef.current = speaker;
   settingsRef.current = settings;
+  listeningRef.current = listening;
 
   const update = useCallback((patch: Partial<Settings>) => {
     setSettings((s) => {
@@ -146,6 +154,45 @@ export function App() {
 
   useEffect(() => () => { stt.current?.stop(); }, []);
 
+  // iOS only starts audio from a tap; the first touch anywhere unlocks it for the Mac remote.
+  useEffect(() => {
+    const unlock = () => primeAudio();
+    window.addEventListener('pointerdown', unlock, { once: true });
+    return () => window.removeEventListener('pointerdown', unlock);
+  }, []);
+
+  // Mac hotkey helper: toggle listening, flip the speaker, or answer a screenshot.
+  const remoteCode = validCode(settings.remoteCode) ? settings.remoteCode : '';
+  useEffect(() => {
+    if (!remoteCode) return;
+    const link = connectRemote(remoteCode, {
+      onStatus: setRemoteOn,
+      onCommand: (cmd) => {
+        if (cmd === 'speaker') { setSpeaker((v) => (v === 'me' ? 'them' : 'me')); return; }
+        setTab('live');
+        if (listeningRef.current) stopListening(); else void startListening();
+      },
+      onShot: async (blob) => {
+        try {
+          setShot(await fileToImage(new File([blob], 'screenshot.jpg', { type: blob.type || 'image/jpeg' })));
+          setTab('ask');
+        } catch {
+          setError('The screenshot from the Mac could not be read.');
+        }
+      },
+    });
+    return () => { link.close(); setRemoteOn(false); };
+  }, [remoteCode, startListening, stopListening]);
+
+  // A phone that falls asleep drops the link, so keep the screen on while linked.
+  useEffect(() => {
+    if (!remoteOn) return;
+    const wl = (navigator as unknown as { wakeLock?: { request(t: 'screen'): Promise<{ release(): Promise<void> }> } }).wakeLock;
+    let cancelled = false;
+    void wl?.request('screen').then((l) => { if (cancelled) void l.release(); else remoteWake.current = l; }).catch(() => {});
+    return () => { cancelled = true; void remoteWake.current?.release().catch(() => {}); remoteWake.current = null; };
+  }, [remoteOn]);
+
   const endSession = useCallback(async () => {
     stopListening();
     abort.current?.abort();
@@ -183,6 +230,7 @@ export function App() {
     <div className="app">
       <header className="bar">
         <span className="brand">Natively <small>mobile</small></span>
+        {remoteCode && <span className={`pill mac ${remoteOn ? 'linked' : ''}`}>{remoteOn ? 'Mac linked' : 'Mac offline'}</span>}
         {listening && <span className="pill live"><i style={{ transform: `scaleY(${0.25 + level})` }} />Listening</span>}
       </header>
 
@@ -202,7 +250,7 @@ export function App() {
             onOpenSettings={() => setTab('settings')}
           />
         )}
-        {tab === 'ask' && <Ask settings={settings} segments={segments} msgs={ask} setMsgs={setAsk} onError={setError} />}
+        {tab === 'ask' && <Ask settings={settings} segments={segments} msgs={ask} setMsgs={setAsk} onError={setError} shot={shot} onShotTaken={() => setShot(null)} />}
         {tab === 'notes' && (
           <Notes sessions={sessions} open={openSession} setOpen={setOpenSession}
             onDelete={(id) => setSessions((all) => { const next = all.filter((x) => x.id !== id); saveSessions(next); return next; })} />
@@ -290,23 +338,25 @@ function Live(p: {
 }
 
 // ----------------------------------------------------------------- Ask ------
-function Ask(p: { settings: Settings; segments: Segment[]; msgs: AskMsg[]; setMsgs: React.Dispatch<React.SetStateAction<AskMsg[]>>; onError(m: string): void }) {
+function Ask(p: { settings: Settings; segments: Segment[]; msgs: AskMsg[]; setMsgs: React.Dispatch<React.SetStateAction<AskMsg[]>>; onError(m: string): void;
+  shot: (ChatImage & { previewUrl: string }) | null; onShotTaken(): void;
+}) {
   const [text, setText] = useState('');
-  const [photo, setPhoto] = useState<(ChatImage & { previewUrl: string }) | null>(null);
+  const [attached, setPhoto] = useState<(ChatImage & { previewUrl: string }) | null>(null);
   const [busy, setBusy] = useState(false);
   const file = useRef<HTMLInputElement>(null);
   const end = useRef<HTMLDivElement>(null);
   useEffect(() => { end.current?.scrollIntoView({ block: 'end' }); }, [p.msgs]);
 
-  const send = async () => {
-    const q = text.trim() || (photo ? 'What is in this photo, and how should I respond to it?' : '');
+  const send = async (remoteShot?: ChatImage & { previewUrl: string }) => {
+    const photo = remoteShot || attached;
+    const q = remoteShot ? SHOT_QUESTION : text.trim() || (photo ? 'What is in this photo, and how should I respond to it?' : '');
     if (!q || busy) return;
     const userMsg: AskMsg = { id: uid(), role: 'user', text: q, image: photo ? { mediaType: photo.mediaType, data: photo.data } : undefined, previewUrl: photo?.previewUrl };
     const replyId = uid();
     const history = [...p.msgs, userMsg];
     p.setMsgs([...history, { id: replyId, role: 'assistant', text: '' }]);
-    setText('');
-    setPhoto(null);
+    if (!remoteShot) { setText(''); setPhoto(null); }
     setBusy(true);
     const transcript = formatTranscript(p.segments, CONTEXT_MS);
     const messages: ChatMsg[] = history.map((m, i) => ({
@@ -328,6 +378,15 @@ function Ask(p: { settings: Settings; segments: Segment[]; msgs: AskMsg[]; setMs
     }
   };
 
+  // A screenshot sent from the Mac is answered straight away.
+  useEffect(() => {
+    if (!p.shot || busy) return;
+    const s = p.shot;
+    p.onShotTaken();
+    void send(s);
+  }, [p.shot, busy]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const photo = attached;
   return (
     <div className="ask">
       <section className="chat">
@@ -454,6 +513,17 @@ function SettingsView(p: { settings: Settings; update(patch: Partial<Settings>):
         try { await testMicrophone(); setMic('Microphone works.'); } catch (err) { setMic(''); p.onError((err as Error).message); }
       }}>Test microphone</button>
       {mic && <p className="hint">{mic}</p>}
+
+      <h2>Mac remote</h2>
+      <label>Pairing code from the Natively Remote menu on your Mac
+        <input autoCapitalize="off" autoCorrect="off" spellCheck={false} value={s.remoteCode} placeholder="xxxx-xxxx-xxxx"
+          onChange={(e) => p.update({ remoteCode: e.target.value.trim() })} />
+      </label>
+      <p className="hint">
+        {!s.remoteCode ? 'Optional. Lets keyboard shortcuts on your Mac start and stop listening, switch who is talking, and send a screenshot here to be answered.'
+          : validCode(s.remoteCode) ? 'Keep this app open and on screen: the link drops when the phone locks or you switch apps. Screenshots pass through a relay on the way here and are not stored there.'
+          : 'That code is not complete yet. It is 12 letters and numbers.'}
+      </p>
 
       <h2>About you</h2>
       <label>Context for better answers (role you are interviewing for, your background, the meeting topic)

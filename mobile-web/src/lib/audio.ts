@@ -26,6 +26,21 @@ class PcmTap extends AudioWorkletProcessor {
 registerProcessor('pcm-tap', PcmTap);
 `;
 
+type Ctor = typeof AudioContext;
+const AudioCtx = (): Ctor => window.AudioContext || (window as unknown as { webkitAudioContext: Ctor }).webkitAudioContext;
+
+// iOS only lets audio start from a tap. The app calls primeAudio() on the first
+// touch so that a later start with no tap (the Mac remote) still gets sound.
+let shared: AudioContext | null = null;
+let workletReady: Promise<void> | null = null;
+
+export function primeAudio(): void {
+  try {
+    if (!shared || shared.state === 'closed') { shared = new (AudioCtx())(); workletReady = null; }
+    if (shared.state !== 'running') void shared.resume().catch(() => {});
+  } catch { /* no Web Audio here; startPcmCapture reports it */ }
+}
+
 export interface PcmCapture {
   stop(): void;
 }
@@ -34,6 +49,7 @@ export interface PcmCapture {
 export async function startPcmCapture(
   onFrame: (pcm: Int16Array, rms: number) => void,
   onLevel: (level: number) => void,
+  onProblem: (message: string) => void = () => {},
 ): Promise<PcmCapture> {
   if (!navigator.mediaDevices?.getUserMedia) {
     throw new Error('This browser cannot use the microphone here. Microphone access needs HTTPS (or localhost).');
@@ -43,15 +59,27 @@ export async function startPcmCapture(
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true, channelCount: 1 },
   });
-  const Ctx: typeof AudioContext = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-  const ctx = new Ctx();
-  await ctx.resume();
-  const url = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }));
-  await ctx.audioWorklet.addModule(url);
-  URL.revokeObjectURL(url);
+  primeAudio();
+  const ctx = shared!;
+  // resume() can hang forever on iOS when there was no tap, so do not wait on it alone.
+  await Promise.race([ctx.resume().catch(() => {}), new Promise((r) => setTimeout(r, 1500))]);
+  if (ctx.state !== 'running') {
+    stream.getTracks().forEach((t) => t.stop());
+    throw new Error('The phone would not start audio without a tap. Tap Listen on the phone once; after that the Mac shortcut works.');
+  }
+  workletReady ||= (async () => {
+    const url = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }));
+    try { await ctx.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
+  })();
+  await workletReady;
   const source = ctx.createMediaStreamSource(stream);
   const node = new AudioWorkletNode(ctx, 'pcm-tap');
+  let gotSound = false;
+  const watchdog = window.setTimeout(() => {
+    if (!gotSound) onProblem('No sound is arriving from the microphone. Tap Stop, then Listen again on the phone. If that does not help, close the app fully and reopen it.');
+  }, 3000);
   node.port.onmessage = (e: MessageEvent<Float32Array>) => {
+    gotSound = true;
     const f = e.data;
     const pcm = new Int16Array(f.length);
     let sum = 0;
@@ -70,11 +98,12 @@ export async function startPcmCapture(
   source.connect(node).connect(mute).connect(ctx.destination);
   return {
     stop() {
+      window.clearTimeout(watchdog);
       node.port.onmessage = null;
       source.disconnect();
       node.disconnect();
+      mute.disconnect();
       stream.getTracks().forEach((t) => t.stop());
-      void ctx.close();
     },
   };
 }

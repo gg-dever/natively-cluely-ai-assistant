@@ -1,6 +1,6 @@
 // App-shell service worker. Same-origin GETs only: API calls to AI and speech
 // providers are cross-origin and are never intercepted or cached.
-const CACHE = 'natively-mobile-v4';
+const CACHE = 'natively-mobile-v6';
 // './' only: hosts such as Cloudflare Pages redirect /index.html to /, and a
 // redirected response cannot be used to answer a navigation.
 const SHELL = ['./', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png'];

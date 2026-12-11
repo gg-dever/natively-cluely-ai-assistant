@@ -45,3 +45,22 @@ npm run preview  # http://127.0.0.1:5191, serves dist/ with the service worker
 ## Put it on an iPhone
 
 Host `dist/` on any static HTTPS host. Open the URL in Safari, tap Share, then "Add to Home Screen". iOS only grants the microphone on HTTPS.
+
+## Mac remote (optional)
+
+Keyboard shortcuts on a Mac can drive the phone app:
+
+| Shortcut | Does |
+| --- | --- |
+| Option+[ | Start / stop listening |
+| Option+] | Switch between "They're talking" and "I'm talking" |
+| Option+P | Drag out part of the Mac screen and send it to the phone to be answered |
+| Option+\ | Send the whole main screen |
+
+Three pieces make this work:
+
+- `mac-remote/` is a small menu-bar app that owns the shortcuts. Build it with `node scripts/build-mac-remote.mjs` (needs Xcode) and open `mac-remote/build/Natively Remote.app`. It is macOS only; there is no Windows helper.
+- `remote/` is a Cloudflare Worker that forwards each command or screenshot to the phones using the same pairing code. It stores nothing. Deploy it with `wrangler deploy` from that folder, then set `VITE_REMOTE_URL` (phone app) and `NATIVELY_REMOTE_URL` (helper) if your address differs from the default in the source.
+- In the phone app, Settings > Mac remote takes the pairing code shown in the helper's menu.
+
+The phone must be unlocked with the app on screen; iOS closes the link otherwise. The first screenshot makes macOS ask for Screen Recording permission for Natively Remote. Anyone who has the pairing code can send commands and images to your phone, so treat it like a password; delete `~/Library/Application Support/NativelyRemote/pairing-code.txt` to get a new one.

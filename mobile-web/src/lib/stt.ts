@@ -56,7 +56,7 @@ async function deepgramStt(settings: Settings, h: SttHandlers): Promise<SttSessi
   ws.onclose = (e) => { if (!stopped) h.onError(`Deepgram closed the connection (${e.code}).`); };
   const capture = await startPcmCapture((pcm) => {
     if (ws.readyState === WebSocket.OPEN) ws.send(pcm.buffer as ArrayBuffer);
-  }, h.onLevel);
+  }, h.onLevel, h.onError);
   return {
     stop() {
       stopped = true;
@@ -94,7 +94,7 @@ async function chunkedStt(settings: Settings, h: SttHandlers): Promise<SttSessio
     speechFrames = 0;
     silentRun = 0;
     if (!hadSpeech) return; // silence only: nothing to send
-    h.onPartial('…');
+    h.onPartial('Transcribing…');
     queue = queue.then(async () => {
       try {
         const form = new FormData();
@@ -121,7 +121,7 @@ async function chunkedStt(settings: Settings, h: SttHandlers): Promise<SttSessio
     // Send at a pause after some speech, or at 12 s so text never lags far behind.
     if ((speechFrames >= 3 && silentRun >= 7 && seconds >= 1.5) || seconds >= 12) flush();
     else if (speechFrames === 0 && seconds >= 3) { frames = frames.slice(-5); } // keep a little lead-in
-  }, h.onLevel);
+  }, h.onLevel, h.onError);
 
   return {
     stop() {
