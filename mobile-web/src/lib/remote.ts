@@ -3,7 +3,8 @@
 
 export const REMOTE_BASE: string = import.meta.env.VITE_REMOTE_URL || 'https://natively-remote.ggcodedevelopment.workers.dev';
 
-export type RemoteCommand = 'listen' | 'speaker';
+export type RemoteCommand = 'listen' | 'speaker' | 'up' | 'down';
+const COMMANDS: readonly string[] = ['listen', 'speaker', 'up', 'down'];
 
 export interface RemoteHandlers {
   onCommand(cmd: RemoteCommand): void;
@@ -42,7 +43,7 @@ export function connectRemote(rawCode: string, h: RemoteHandlers): { close(): vo
       if (e.data === 'pong') return;
       try {
         const m = JSON.parse(e.data as string) as { type?: string; cmd?: string };
-        if (m.type === 'cmd' && (m.cmd === 'listen' || m.cmd === 'speaker')) h.onCommand(m.cmd);
+        if (m.type === 'cmd' && m.cmd && COMMANDS.includes(m.cmd)) h.onCommand(m.cmd as RemoteCommand);
       } catch { /* not for us */ }
     };
     ws.onclose = () => {

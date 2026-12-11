@@ -32,14 +32,17 @@ const AudioCtx = (): Ctor => window.AudioContext || (window as unknown as { webk
 // iOS only lets audio start from a tap. The app calls primeAudio() on the first
 // touch so that a later start with no tap (the Mac remote) still gets sound.
 let shared: AudioContext | null = null;
-let workletReady: Promise<void> | null = null;
 
 export function primeAudio(): void {
   try {
-    if (!shared || shared.state === 'closed') { shared = new (AudioCtx())(); workletReady = null; }
+    if (!shared || shared.state === 'closed') shared = new (AudioCtx())();
     if (shared.state !== 'running') void shared.resume().catch(() => {});
   } catch { /* no Web Audio here; startPcmCapture reports it */ }
 }
+
+/** Live numbers for the status line under the Listen button. */
+const MAX_GAIN = 40;
+export const diag = { engine: 'off', rate: 0, frames: 0, level: 0, peak: 0, gain: 1, speech: 0, sent: 0, last: '' };
 
 export interface PcmCapture {
   stop(): void;
@@ -59,36 +62,65 @@ export async function startPcmCapture(
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true, channelCount: 1 },
   });
-  primeAudio();
-  const ctx = shared!;
-  // resume() can hang forever on iOS when there was no tap, so do not wait on it alone.
-  await Promise.race([ctx.resume().catch(() => {}), new Promise((r) => setTimeout(r, 1500))]);
+  // A fresh context for every capture: on iOS a context that already carried one
+  // microphone stream can hand the next one pure silence. resume() can also hang
+  // forever when there was no tap, so never wait on it alone.
+  const settle = (c: AudioContext) => Promise.race([c.resume().catch(() => {}), new Promise((r) => setTimeout(r, 1500))]);
+  let ctx = new (AudioCtx())();
+  let own = true;
+  await settle(ctx);
+  if (ctx.state !== 'running') {
+    // No tap behind this start (Mac remote): fall back to the context a tap unlocked.
+    void ctx.close().catch(() => {});
+    primeAudio();
+    ctx = shared!;
+    own = false;
+    await settle(ctx);
+  }
   if (ctx.state !== 'running') {
     stream.getTracks().forEach((t) => t.stop());
     throw new Error('The phone would not start audio without a tap. Tap Listen on the phone once; after that the Mac shortcut works.');
   }
-  workletReady ||= (async () => {
-    const url = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }));
-    try { await ctx.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
-  })();
-  await workletReady;
+  if (!own) shared = null; // used once; the next tap primes a new one
+  const url = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }));
+  try { await ctx.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
+  Object.assign(diag, { engine: own ? 'new' : 'tap', rate: ctx.sampleRate, frames: 0, level: 0, peak: 0, gain: 1, speech: 0, sent: 0, last: '' });
   const source = ctx.createMediaStreamSource(stream);
   const node = new AudioWorkletNode(ctx, 'pcm-tap');
   let gotSound = false;
   const watchdog = window.setTimeout(() => {
     if (!gotSound) onProblem('No sound is arriving from the microphone. Tap Stop, then Listen again on the phone. If that does not help, close the app fully and reopen it.');
   }, 3000);
+  // Frames can arrive and still be silent; say so, with the level, after 8 s.
+  let peak = 0;
+  let frames = 0;
+  let quietTold = false;
+  let env = 0.01;
+  let gain = 1;
   node.port.onmessage = (e: MessageEvent<Float32Array>) => {
     gotSound = true;
     const f = e.data;
+    let raw = 0;
+    for (let i = 0; i < f.length; i++) raw += f[i] * f[i];
+    raw = Math.sqrt(raw / f.length);
+    // Automatic gain. With voice processing off the iPhone hands over a very
+    // quiet signal, so lift it until the loudest recent sound sits near 0.1.
+    // The envelope falls slowly (halves in about 15 s) so pauses do not pump.
+    env = Math.max(raw, env * 0.995);
+    const target = Math.min(MAX_GAIN, Math.max(1, 0.1 / Math.max(env, 1e-6)));
+    gain += (target - gain) * 0.2;
     const pcm = new Int16Array(f.length);
-    let sum = 0;
     for (let i = 0; i < f.length; i++) {
-      const s = Math.max(-1, Math.min(1, f[i]));
-      sum += s * s;
+      const s = Math.max(-1, Math.min(1, f[i] * gain));
       pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
     }
-    const rms = Math.sqrt(sum / f.length);
+    const rms = Math.min(1, raw * gain);
+    peak = Math.max(peak, raw);
+    diag.frames = frames + 1; diag.level = raw; diag.peak = peak; diag.gain = gain; diag.engine = `${own ? 'new' : 'tap'}/${ctx.state}`;
+    if (++frames === 80 && peak < 0.0005 && !quietTold) {
+      quietTold = true;
+      onProblem('The microphone is on but sending silence. Tap Stop, then Listen. If it stays silent, close the app fully and reopen it.');
+    }
     onLevel(Math.min(1, rms * 8));
     onFrame(pcm, rms);
   };
@@ -104,6 +136,7 @@ export async function startPcmCapture(
       node.disconnect();
       mute.disconnect();
       stream.getTracks().forEach((t) => t.stop());
+      void ctx.close().catch(() => {});
     },
   };
 }

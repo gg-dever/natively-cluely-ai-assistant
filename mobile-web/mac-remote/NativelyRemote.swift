@@ -5,6 +5,7 @@
 //   Option+]   switch between "They're talking" and "I'm talking"
 //   Option+P   select part of the screen and send it to the phone
 //   Option+\   send the whole screen to the phone
+//   Option+Up / Option+Down   scroll the answer on the phone
 //
 // It always shows its icon in the menu bar while running. macOS only; the
 // phone app itself works without it.
@@ -25,6 +26,8 @@ let shortcuts = [
     Shortcut(id: 2, key: kVK_ANSI_RightBracket, label: "⌥]", title: "Switch who is talking"),
     Shortcut(id: 3, key: kVK_ANSI_P, label: "⌥P", title: "Send a selected area"),
     Shortcut(id: 4, key: kVK_ANSI_Backslash, label: "⌥\\", title: "Send the whole screen"),
+    Shortcut(id: 5, key: kVK_UpArrow, label: "⌥↑", title: "Scroll the answer up"),
+    Shortcut(id: 6, key: kVK_DownArrow, label: "⌥↓", title: "Scroll the answer down"),
 ]
 
 // The pairing code is the only thing linking this Mac to the phone. It is made
@@ -118,6 +121,8 @@ final class Remote: NSObject, NSApplicationDelegate {
         case 2: command("speaker")
         case 3: screenshot(region: true)
         case 4: screenshot(region: false)
+        case 5: command("up")
+        case 6: command("down")
         default: break
         }
     }
@@ -152,7 +157,7 @@ final class Remote: NSObject, NSApplicationDelegate {
 
     func command(_ name: String) {
         let body = try! JSONSerialization.data(withJSONObject: ["cmd": name])
-        post("cmd", body: body, type: "application/json", done: name == "listen" ? "Listen toggled" : "Speaker switched")
+        post("cmd", body: body, type: "application/json", done: ["listen": "Listen toggled", "speaker": "Speaker switched", "up": "Scrolled up", "down": "Scrolled down"][name] ?? "Sent")
     }
 
     func run(_ tool: String, _ args: [String]) -> Bool {

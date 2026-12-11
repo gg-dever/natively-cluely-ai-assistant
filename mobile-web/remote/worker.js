@@ -1,7 +1,7 @@
 // Natively Mobile remote relay.
 //
 //   GET  /r/<code>/ws    phone app connects here (WebSocket)
-//   POST /r/<code>/cmd   Mac helper: {"cmd":"listen"|"speaker"}
+//   POST /r/<code>/cmd   Mac helper: {"cmd":"listen"|"speaker"|"up"|"down"}
 //   POST /r/<code>/shot  Mac helper: JPEG/PNG bytes
 //
 // <code> is the pairing code generated on the Mac. Nothing is written to
@@ -9,7 +9,7 @@
 import { DurableObject } from 'cloudflare:workers';
 
 const CODE = /^[a-z0-9]{12,40}$/;
-const COMMANDS = new Set(['listen', 'speaker']);
+const COMMANDS = new Set(['listen', 'speaker', 'up', 'down']);
 const MAX_SHOT = 1_000_000; // WebSocket frames are capped at 1 MiB
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });

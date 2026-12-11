@@ -1,4 +1,4 @@
-import { pcmToWav, startPcmCapture, type PcmCapture } from './audio';
+import { diag, pcmToWav, startPcmCapture, type PcmCapture } from './audio';
 import { sttKey, type Settings } from './settings';
 
 export interface SttHandlers {
@@ -72,7 +72,7 @@ async function deepgramStt(settings: Settings, h: SttHandlers): Promise<SttSessi
 }
 
 // ---- Groq / OpenAI: cut the audio at pauses, send each piece as a WAV -------
-const SPEECH_RMS = 0.012;
+const SPEECH_RMS = 0.02; // measured after automatic gain, where speech sits near 0.1
 
 async function chunkedStt(settings: Settings, h: SttHandlers): Promise<SttSession> {
   const key = sttKey(settings);
@@ -86,6 +86,7 @@ async function chunkedStt(settings: Settings, h: SttHandlers): Promise<SttSessio
   let silentRun = 0;
   let stopped = false;
   let queue: Promise<void> = Promise.resolve();
+  let floor = SPEECH_RMS / 3; // running estimate of the room's background level
 
   const flush = () => {
     const chunk = frames;
@@ -95,6 +96,8 @@ async function chunkedStt(settings: Settings, h: SttHandlers): Promise<SttSessio
     silentRun = 0;
     if (!hadSpeech) return; // silence only: nothing to send
     h.onPartial('Transcribing…');
+    diag.sent++;
+    diag.last = 'sending';
     queue = queue.then(async () => {
       try {
         const form = new FormData();
@@ -105,10 +108,12 @@ async function chunkedStt(settings: Settings, h: SttHandlers): Promise<SttSessio
         const res = await fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: form });
         if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 200)}`);
         const text = String((await res.json()).text || '').trim();
+        diag.last = text ? `ok, ${text.length} chars` : 'ok, but empty text';
         if (text) h.onFinal(text);
         else h.onPartial('');
       } catch (err) {
         h.onPartial('');
+        diag.last = `failed: ${(err as Error).message.slice(0, 60)}`;
         if (!stopped) h.onError(`Transcription failed: ${(err as Error).message}`);
       }
     });
@@ -116,10 +121,14 @@ async function chunkedStt(settings: Settings, h: SttHandlers): Promise<SttSessio
 
   const capture = await startPcmCapture((pcm, rms) => {
     frames.push(pcm);
-    if (rms > SPEECH_RMS) { speechFrames++; silentRun = 0; } else silentRun++;
+    // The floor drops at once to any quieter frame and creeps up slowly, so it
+    // follows room noise (which gain control can lift) but not speech.
+    floor = rms < floor ? rms : floor * 1.01 + 0.00002;
+    if (rms > Math.max(SPEECH_RMS, floor * 3)) { speechFrames++; silentRun = 0; } else silentRun++;
+    diag.speech = speechFrames;
     const seconds = frames.length / 10; // frames are ~100 ms
-    // Send at a pause after some speech, or at 12 s so text never lags far behind.
-    if ((speechFrames >= 3 && silentRun >= 7 && seconds >= 1.5) || seconds >= 12) flush();
+    // Send at a pause after some speech, or at 8 s so text never lags far behind.
+    if ((speechFrames >= 3 && silentRun >= 7 && seconds >= 1.5) || seconds >= 8) flush();
     else if (speechFrames === 0 && seconds >= 3) { frames = frames.slice(-5); } // keep a little lead-in
   }, h.onLevel, h.onError);
 

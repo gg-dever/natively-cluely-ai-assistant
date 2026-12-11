@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { primeAudio } from './lib/audio';
+import { diag, primeAudio } from './lib/audio';
 import { fileToImage, streamChat, type ChatImage, type ChatMsg } from './lib/llm';
 import { Markdown } from './lib/md';
 import { ACTION_LABELS, systemFor, type ActionKind } from './lib/prompts';
@@ -154,10 +154,10 @@ export function App() {
 
   useEffect(() => () => { stt.current?.stop(); }, []);
 
-  // iOS only starts audio from a tap; the first touch anywhere unlocks it for the Mac remote.
+  // iOS only starts audio from a tap; each touch readies it for the Mac remote.
   useEffect(() => {
     const unlock = () => primeAudio();
-    window.addEventListener('pointerdown', unlock, { once: true });
+    window.addEventListener('pointerdown', unlock);
     return () => window.removeEventListener('pointerdown', unlock);
   }, []);
 
@@ -169,6 +169,12 @@ export function App() {
       onStatus: setRemoteOn,
       onCommand: (cmd) => {
         if (cmd === 'speaker') { setSpeaker((v) => (v === 'me' ? 'them' : 'me')); return; }
+        if (cmd === 'up' || cmd === 'down') {
+          // Scroll whichever answer pane is on screen: suggested answer on Live, the chat on Ask.
+          const pane = document.querySelector<HTMLElement>('.answer, .chat');
+          pane?.scrollBy({ top: (cmd === 'up' ? -0.35 : 0.35) * pane.clientHeight, behavior: 'smooth' });
+          return;
+        }
         setTab('live');
         if (listeningRef.current) stopListening(); else void startListening();
       },
@@ -278,6 +284,12 @@ function Live(p: {
   useEffect(() => { end.current?.scrollIntoView({ block: 'end' }); }, [p.segments, p.partial]);
   const demo = p.settings.llmProvider === 'demo' || p.settings.sttProvider === 'demo';
   const top = p.cards[0];
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!p.listening) return;
+    const t = window.setInterval(() => tick((n) => n + 1), 400);
+    return () => window.clearInterval(t);
+  }, [p.listening]);
 
   return (
     <div className="live">
@@ -333,6 +345,11 @@ function Live(p: {
         </button>
         <button className="end" disabled={!p.segments.length} onClick={p.onEnd}>End + notes</button>
       </div>
+      {p.listening && p.settings.sttProvider !== 'demo' && (
+        <p className="diag">
+          mic {diag.engine} {diag.rate} Hz · frames {diag.frames} · level {diag.level.toFixed(3)} · peak {diag.peak.toFixed(3)} · gain {diag.gain.toFixed(0)}x · speech {diag.speech} · sent {diag.sent}{diag.last && ` · ${diag.last}`}
+        </p>
+      )}
     </div>
   );
 }

@@ -56,6 +56,7 @@ Keyboard shortcuts on a Mac can drive the phone app:
 | Option+] | Switch between "They're talking" and "I'm talking" |
 | Option+P | Drag out part of the Mac screen and send it to the phone to be answered |
 | Option+\ | Send the whole main screen |
+| Option+Up / Option+Down | Scroll the answer on the phone |
 
 Three pieces make this work:
 
